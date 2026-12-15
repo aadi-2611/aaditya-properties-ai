@@ -1,0 +1,6 @@
+{
+  "name": "Aaditya Properties",
+  "description": "Verified Indian Real Estate Portal curated by Principal Broker Aaditya — Buy, Rent, and List verified homes, builder floors, plots, and commercial spaces across Delhi NCR.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

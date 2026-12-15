@@ -1,0 +1,188 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --color-navy: #0F172A;
+  --color-gold: #D97706;
+  --color-emerald-brand: #059669;
+  --color-canvas: #F8FAFC;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #F8FAFC;
+    color: #0F172A;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+  }
+}
+
+/* Precision range slider styling for EMI Calculator */
+input[type="range"].emi-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  outline: none;
+}
+
+input[type="range"].emi-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #0F172A;
+  border: 3px solid #FFFFFF;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.28);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+input[type="range"].emi-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+  background: #D97706;
+}
+
+input[type="range"].emi-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #0F172A;
+  border: 3px solid #FFFFFF;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.28);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+/* Cinematic Intro Splash Animations (compositor-friendly) */
+@keyframes introSvgDraw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes introWordmarkScaleFade {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes introFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes introDividerScale {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes introShimmerSweep {
+  0% {
+    background-position: -180% 50%;
+  }
+  100% {
+    background-position: 180% 50%;
+  }
+}
+
+@keyframes introCurtainLift {
+  0% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-102%);
+    opacity: 0.92;
+  }
+}
+
+@keyframes heroUnveilFade {
+  0% {
+    opacity: 0.88;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.intro-svg-line {
+  animation: introSvgDraw 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.intro-wordmark-reveal {
+  opacity: 0;
+  animation: introWordmarkScaleFade 0.95s cubic-bezier(0.16, 1, 0.3, 1) 1000ms forwards;
+}
+
+.intro-shimmer-text {
+  background-image: linear-gradient(
+    105deg,
+    #ffffff 0%,
+    #f8fafc 32%,
+    #fbbf24 46%,
+    #fef3c7 52%,
+    #d97706 60%,
+    #ffffff 74%,
+    #f8fafc 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: introShimmerSweep 1.6s cubic-bezier(0.25, 0.8, 0.25, 1) 1050ms forwards;
+}
+
+.intro-divider-expand {
+  opacity: 0;
+  transform-origin: center;
+  animation: introDividerScale 0.65s cubic-bezier(0.16, 1, 0.3, 1) 1600ms forwards;
+}
+
+.intro-subtitle-reveal {
+  opacity: 0;
+  animation: introFadeUp 0.7s cubic-bezier(0.16, 1, 0.3, 1) 1800ms forwards;
+}
+
+.intro-curtain-exit {
+  animation: introCurtainLift 0.5s cubic-bezier(0.76, 0, 0.24, 1) forwards;
+}
+
+.hero-unveil-enter {
+  animation: heroUnveilFade 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
