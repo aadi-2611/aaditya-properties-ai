@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import { AdminSession, FilterState, PropertyListing, SiteVisitLead } from './types/realEstate';
-import { INITIAL_PROPERTIES, INITIAL_SITE_VISIT_LEADS } from './data/properties';
 import {
   deletePropertyInSupabase,
   fetchAllPropertiesForAdminFromSupabase,
@@ -22,11 +22,6 @@ import { AdminPanelModal } from './components/AdminPanelModal';
 import { Footer } from './components/Footer';
 import { IntroSplash } from './components/IntroSplash';
 
-const STORAGE_KEYS = {
-  properties: 'aaditya_properties_v1_listings',
-  leads: 'aaditya_properties_v1_leads',
-};
-
 const DEFAULT_FILTERS: FilterState = {
   listingType: 'all',
   location: '',
@@ -34,32 +29,11 @@ const DEFAULT_FILTERS: FilterState = {
   budget: 'any',
 };
 
-function loadInitialProperties(): PropertyListing[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.properties);
-    if (!raw) return INITIAL_PROPERTIES;
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as PropertyListing[];
-    }
-  } catch {
-    // Ignore corrupted storage
-  }
-  return INITIAL_PROPERTIES;
-}
-
-function loadInitialLeads(): SiteVisitLead[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.leads);
-    if (!raw) return INITIAL_SITE_VISIT_LEADS;
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      return parsed as SiteVisitLead[];
-    }
-  } catch {
-    // Ignore corrupted storage
-  }
-  return INITIAL_SITE_VISIT_LEADS;
+interface ToastNotification {
+  id: number;
+  type: 'error' | 'success';
+  title: string;
+  message: string;
 }
 
 function matchesBudget(property: PropertyListing, budgetKey: string): boolean {
@@ -92,8 +66,12 @@ function matchesBudget(property: PropertyListing, budgetKey: string): boolean {
 }
 
 export default function App() {
-  const [properties, setProperties] = useState<PropertyListing[]>(loadInitialProperties);
-  const [siteVisitLeads, setSiteVisitLeads] = useState<SiteVisitLead[]>(loadInitialLeads);
+  const [properties, setProperties] = useState<PropertyListing[]>([]);
+  const [siteVisitLeads, setSiteVisitLeads] = useState<SiteVisitLead[]>([]);
+  const [isLoadingProperties, setIsLoadingProperties] = useState<boolean>(true);
+  const [propertiesLoadError, setPropertiesLoadError] = useState<string>('');
+  const [toast, setToast] = useState<ToastNotification | null>(null);
+
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
   const [selectedProperty, setSelectedProperty] = useState<PropertyListing | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
@@ -102,37 +80,37 @@ export default function App() {
   // Admin session held strictly in React memory (never persisted in localStorage)
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
 
-  // Optional Supabase sync on mount when NEXT_PUBLIC_SUPABASE_* env vars are configured
-  useEffect(() => {
-    let active = true;
-    fetchApprovedPropertiesFromSupabase().then((remoteApproved) => {
-      if (!active || !remoteApproved || remoteApproved.length === 0) return;
-      setProperties((prev) => {
-        const pendingLocal = prev.filter((item) => item.status === 'pending');
-        return [...remoteApproved, ...pendingLocal];
-      });
-    });
-    return () => {
-      active = false;
-    };
+  const showToast = useCallback((type: 'error' | 'success', title: string, message: string) => {
+    const id = Date.now();
+    setToast({ id, type, title, message });
+    window.setTimeout(() => {
+      setToast((current) => (current?.id === id ? null : current));
+    }, 7000);
   }, []);
 
-  // Local-state persistence fallback
-  useEffect(() => {
+  const loadApprovedFromSupabase = useCallback(async () => {
+    setIsLoadingProperties(true);
+    setPropertiesLoadError('');
     try {
-      localStorage.setItem(STORAGE_KEYS.properties, JSON.stringify(properties));
-    } catch {
-      // Ignore storage quota errors
+      const remoteApproved = await fetchApprovedPropertiesFromSupabase();
+      setProperties(remoteApproved);
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to load properties from Supabase.';
+      setProperties([]);
+      setPropertiesLoadError(message);
+      showToast('error', 'Supabase Select Error', message);
+    } finally {
+      setIsLoadingProperties(false);
     }
-  }, [properties]);
+  }, [showToast]);
 
+  // Always fetch live approved properties from Supabase on initial load
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.leads, JSON.stringify(siteVisitLeads));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [siteVisitLeads]);
+    loadApprovedFromSupabase();
+  }, [loadApprovedFromSupabase]);
 
   // Public storefront strictly reads ONLY `status === 'approved'` rows (RLS-compatible)
   const approvedProperties = useMemo(
@@ -188,80 +166,214 @@ export default function App() {
   };
 
   const handleBookSiteVisit = async (lead: SiteVisitLead) => {
-    setSiteVisitLeads((prev) => [lead, ...prev]);
-    await submitSiteVisitLeadToSupabase(lead);
+    try {
+      await submitSiteVisitLeadToSupabase(lead);
+      setSiteVisitLeads((prev) => [lead, ...prev]);
+      showToast(
+        'success',
+        'Site Visit Booked',
+        `Saved site visit request for ${lead.buyerName}.`
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to save site visit lead in Supabase.';
+      showToast('error', 'Supabase Insert Error', message);
+      throw new Error(message);
+    }
   };
 
   const handleSubmitPendingProperty = async (listing: PropertyListing) => {
-    // Enforce status: 'pending' and verifiedByAaditya: false at state boundary
     const enforcedPending: PropertyListing = {
       ...listing,
       status: 'pending',
       verifiedByAaditya: false,
     };
-    setProperties((prev) => [enforcedPending, ...prev]);
-    await submitPendingPropertyToSupabase(enforcedPending);
+
+    try {
+      await submitPendingPropertyToSupabase(enforcedPending);
+      setProperties((prev) => [enforcedPending, ...prev]);
+      showToast(
+        'success',
+        'Property Submitted',
+        `"${enforcedPending.title}" saved to Supabase as pending approval.`
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to insert property into Supabase.';
+      showToast('error', 'Supabase Insert Error', message);
+      throw new Error(message);
+    }
   };
 
   const handleApproveProperty = async (id: string) => {
-    if (!adminSession) return;
-    setProperties((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, status: 'approved', verifiedByAaditya: true } : item
-      )
-    );
-    await updatePropertyStatusInSupabase(id, 'approved', adminSession);
+    if (!adminSession) {
+      const msg = 'Admin authentication session required.';
+      showToast('error', 'Authentication Required', msg);
+      throw new Error(msg);
+    }
+
+    try {
+      await updatePropertyStatusInSupabase(id, 'approved', adminSession);
+      setProperties((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, status: 'approved', verifiedByAaditya: true } : item
+        )
+      );
+      showToast('success', 'Property Approved', 'Listing approved and published live.');
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to update property status in Supabase.';
+      showToast('error', 'Supabase Update Error', message);
+      throw new Error(message);
+    }
   };
 
   const handleRejectProperty = async (id: string) => {
-    if (!adminSession) return;
-    setProperties((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, status: 'rejected' } : item))
-    );
-    await updatePropertyStatusInSupabase(id, 'rejected', adminSession);
+    if (!adminSession) {
+      const msg = 'Admin authentication session required.';
+      showToast('error', 'Authentication Required', msg);
+      throw new Error(msg);
+    }
+
+    try {
+      await updatePropertyStatusInSupabase(id, 'rejected', adminSession);
+      setProperties((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, status: 'rejected' } : item))
+      );
+      showToast('success', 'Property Rejected', 'Pending listing marked as rejected.');
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to reject property in Supabase.';
+      showToast('error', 'Supabase Update Error', message);
+      throw new Error(message);
+    }
   };
 
   const handleDeleteProperty = async (id: string) => {
-    if (!adminSession) return;
-    setProperties((prev) => prev.filter((item) => item.id !== id));
-    await deletePropertyInSupabase(id, adminSession);
+    if (!adminSession) {
+      const msg = 'Admin authentication session required.';
+      showToast('error', 'Authentication Required', msg);
+      throw new Error(msg);
+    }
+
+    try {
+      await deletePropertyInSupabase(id, adminSession);
+      setProperties((prev) => prev.filter((item) => item.id !== id));
+      showToast('success', 'Property Deleted', 'Listing removed from Supabase.');
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to delete property from Supabase.';
+      showToast('error', 'Supabase Delete Error', message);
+      throw new Error(message);
+    }
   };
 
   const handleAdminAddApprovedProperty = async (listing: PropertyListing) => {
-    if (!adminSession) return;
+    if (!adminSession) {
+      const msg = 'Admin authentication session required.';
+      showToast('error', 'Authentication Required', msg);
+      throw new Error(msg);
+    }
+
     const enforcedApproved: PropertyListing = {
       ...listing,
       status: 'approved',
       verifiedByAaditya: true,
     };
-    setProperties((prev) => [enforcedApproved, ...prev]);
-    await submitApprovedPropertyByAdminToSupabase(enforcedApproved, adminSession);
+
+    try {
+      await submitApprovedPropertyByAdminToSupabase(enforcedApproved, adminSession);
+      setProperties((prev) => [enforcedApproved, ...prev]);
+      showToast(
+        'success',
+        'Property Published',
+        `"${enforcedApproved.title}" saved and published in Supabase.`
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to insert property into Supabase.';
+      showToast('error', 'Supabase Insert Error', message);
+      throw new Error(message);
+    }
   };
 
   const handleAdminAuthenticated = async (session: AdminSession) => {
     setAdminSession(session);
-    if (session.mode === 'supabase') {
+    try {
       const [allRemoteProperties, remoteLeads] = await Promise.all([
         fetchAllPropertiesForAdminFromSupabase(session),
         fetchLeadsForAdminFromSupabase(session),
       ]);
-      if (allRemoteProperties && allRemoteProperties.length > 0) {
-        setProperties(allRemoteProperties);
-      }
-      if (remoteLeads) {
-        setSiteVisitLeads(remoteLeads);
-      }
+      setProperties(allRemoteProperties);
+      setSiteVisitLeads(remoteLeads);
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to fetch admin data from Supabase.';
+      showToast('error', 'Supabase Select Error', message);
     }
   };
 
   const handleAdminSignOut = async () => {
-    await signOutAdmin();
-    setAdminSession(null);
+    try {
+      await signOutAdmin();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Sign-out failed.';
+      showToast('error', 'Supabase Auth Error', message);
+    } finally {
+      setAdminSession(null);
+      loadApprovedFromSupabase();
+    }
   };
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0F172A]">
       <IntroSplash onRevealStart={() => setHeroUnveiled(true)} />
+
+      {/* Global Toast / Alert Banner for Supabase Operations */}
+      {toast && (
+        <div
+          role={toast.type === 'error' ? 'alert' : 'status'}
+          className={`fixed bottom-5 right-5 z-[70] max-w-md w-[calc(100%-2.5rem)] rounded-xl border p-4 shadow-xl flex items-start justify-between gap-3 ${
+            toast.type === 'error'
+              ? 'bg-red-50 border-red-300 text-red-900'
+              : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            {toast.type === 'error' ? (
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 className="w-5 h-5 text-[#059669] shrink-0 mt-0.5" />
+            )}
+            <div className="min-w-0">
+              <p className="font-display text-xs font-bold">{toast.title}</p>
+              <p className="text-xs mt-0.5 break-words">{toast.message}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Dismiss notification"
+            className="text-slate-500 hover:text-slate-900 shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <Navbar
         onNavigateBuy={handleNavigateBuy}
@@ -283,6 +395,9 @@ export default function App() {
         <PropertyGrid
           properties={filteredProperties}
           totalApprovedCount={approvedProperties.length}
+          isLoading={isLoadingProperties}
+          loadError={propertiesLoadError}
+          onRetryFetch={loadApprovedFromSupabase}
           filters={filters}
           onChangeListingType={(type) =>
             setFilters((prev) => ({ ...prev, listingType: type, budget: 'any' }))

@@ -37,8 +37,6 @@ import {
   sanitizeText,
 } from '../lib/security';
 import {
-  getSupabaseConfig,
-  signInAdminPreview,
   signInAdminWithPassword,
   uploadPropertyImagesToSupabase,
 } from '../lib/supabaseClient';
@@ -85,6 +83,7 @@ export function AdminPanelModal({
   const [liveFilter, setLiveFilter] = useState<'all' | 'sale' | 'rent'>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState('');
+  const [actionErrorBanner, setActionErrorBanner] = useState('');
 
   // Admin "Add Property" form state
   const [newListingType, setNewListingType] = useState<ListingType>('sale');
@@ -100,8 +99,6 @@ export function AdminPanelModal({
   const [adminAddError, setAdminAddError] = useState('');
   const [isAdminUploadingPhotos, setIsAdminUploadingPhotos] = useState(false);
   const [isAdminSavingProperty, setIsAdminSavingProperty] = useState(false);
-
-  const supabaseEnabled = getSupabaseConfig().enabled;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -155,38 +152,45 @@ export function AdminPanelModal({
     }
   };
 
-  const handlePreviewSignIn = () => {
-    setAuthError('');
-    const result = signInAdminPreview(emailInput);
-    if (!result.ok || !result.session) {
-      setAuthError(result.message);
-      return;
-    }
-    onAuthenticated(result.session);
-    setPasswordInput('');
-  };
-
   const triggerBanner = (msg: string) => {
+    setActionErrorBanner('');
     setActionBanner(msg);
     setTimeout(() => {
       setActionBanner((prev) => (prev === msg ? '' : prev));
     }, 4000);
   };
 
+  const triggerErrorBanner = (err: unknown, fallback: string) => {
+    setActionBanner('');
+    setActionErrorBanner(err instanceof Error && err.message ? err.message : fallback);
+  };
+
   const handleApprove = async (item: PropertyListing) => {
-    await onApproveProperty(item.id);
-    triggerBanner(`Approved & published "${item.title}" to the live portal.`);
+    try {
+      await onApproveProperty(item.id);
+      triggerBanner(`Approved & published "${item.title}" to the live Supabase portal.`);
+    } catch (err) {
+      triggerErrorBanner(err, 'Failed to approve property in Supabase.');
+    }
   };
 
   const handleReject = async (item: PropertyListing) => {
-    await onRejectProperty(item.id);
-    triggerBanner(`Rejected pending listing "${item.title}".`);
+    try {
+      await onRejectProperty(item.id);
+      triggerBanner(`Rejected pending listing "${item.title}".`);
+    } catch (err) {
+      triggerErrorBanner(err, 'Failed to reject property in Supabase.');
+    }
   };
 
   const handleDelete = async (item: PropertyListing) => {
-    await onDeleteProperty(item.id);
-    setConfirmDeleteId(null);
-    triggerBanner(`Removed "${item.title}" from live listings.`);
+    try {
+      await onDeleteProperty(item.id);
+      setConfirmDeleteId(null);
+      triggerBanner(`Removed "${item.title}" from live listings.`);
+    } catch (err) {
+      triggerErrorBanner(err, 'Failed to delete property in Supabase.');
+    }
   };
 
   const handleAdminAddProperty = async (e: FormEvent) => {
@@ -279,9 +283,13 @@ export function AdminPanelModal({
       setNewAreaInput('');
       setNewDescription('');
       setActiveTab('live');
-      triggerBanner(`Published "${cleanTitle}" directly to live listings.`);
-    } catch {
-      setAdminAddError('Unable to publish property. Please try again.');
+      triggerBanner(`Published "${cleanTitle}" directly to live Supabase listings.`);
+    } catch (err) {
+      setAdminAddError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to publish property to Supabase.'
+      );
     } finally {
       setIsAdminUploadingPhotos(false);
       setIsAdminSavingProperty(false);
@@ -438,22 +446,6 @@ export function AdminPanelModal({
                 >
                   {isLoadingAuth ? 'Signing In...' : 'Sign In to Admin Panel'}
                 </button>
-
-                {!supabaseEnabled && (
-                  <div className="pt-3 border-t border-slate-100 space-y-2">
-                    <p className="text-[11px] text-slate-500 text-center">
-                      Supabase env vars not set in this preview environment.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handlePreviewSignIn}
-                      disabled={isLoadingAuth}
-                      className="w-full h-10 rounded-xl border border-[#D97706]/40 bg-[#D97706]/10 hover:bg-[#D97706] text-[#B45309] hover:text-white text-xs font-semibold transition-colors cursor-pointer"
-                    >
-                      Continue in Local Preview Mode
-                    </button>
-                  </div>
-                )}
               </form>
             </div>
           </div>
@@ -492,6 +484,26 @@ export function AdminPanelModal({
               <div className="flex items-center gap-2 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-sm font-medium text-emerald-800">
                 <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
                 <span>{actionBanner}</span>
+              </div>
+            )}
+
+            {actionErrorBanner && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-3 p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm font-medium text-red-700"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <span>{actionErrorBanner}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActionErrorBanner('')}
+                  aria-label="Dismiss error"
+                  className="text-red-500 hover:text-red-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             )}
 

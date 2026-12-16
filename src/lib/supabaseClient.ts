@@ -1,58 +1,13 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { AdminSession, PropertyListing, SiteVisitLead } from '../types/realEstate';
 import { AUTHORIZED_ADMIN_EMAIL, isAuthorizedAdminEmail } from './security';
+import {
+  isSupabaseConfigured,
+  requireSupabaseClient,
+  SUPABASE_MISSING_CONFIG_ERROR,
+  supabase,
+} from './supabase';
 
-interface SupabaseConfig {
-  url: string;
-  anonKey: string;
-  enabled: boolean;
-}
-
-let cachedClient: SupabaseClient | null = null;
-
-/**
- * Reads Supabase configuration ONLY from public environment variables
- * (NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_ANON_KEY).
- * Gracefully falls back to local state when unset.
- */
-export function getSupabaseConfig(): SupabaseConfig {
-  const env = import.meta.env as Record<string, string | undefined>;
-  const rawUrl = (env.NEXT_PUBLIC_SUPABASE_URL || env.VITE_SUPABASE_URL || '').trim();
-  const rawKey = (env.NEXT_PUBLIC_SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || '').trim();
-
-  const isPlaceholder =
-    !rawUrl ||
-    !rawKey ||
-    rawUrl.includes('MY_SUPABASE') ||
-    rawKey.includes('MY_SUPABASE') ||
-    !rawUrl.startsWith('https://');
-
-  return {
-    url: rawUrl.replace(/\/+$/, ''),
-    anonKey: rawKey,
-    enabled: !isPlaceholder,
-  };
-}
-
-/**
- * Returns a singleton Supabase browser client configured with in-memory sessions only
- * (persistSession: false prevents storing raw JWTs in localStorage).
- */
-export function getSupabaseClient(): SupabaseClient | null {
-  const config = getSupabaseConfig();
-  if (!config.enabled) return null;
-
-  if (!cachedClient) {
-    cachedClient = createClient(config.url, config.anonKey, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-      },
-    });
-  }
-  return cachedClient;
-}
+export { isSupabaseConfigured, SUPABASE_MISSING_CONFIG_ERROR, supabase };
 
 /**
  * Auth: Sign in Principal Broker using Supabase Email & Password (`supabase.auth.signInWithPassword`).
@@ -78,12 +33,10 @@ export async function signInAdminWithPassword(
     };
   }
 
-  const supabase = getSupabaseClient();
   if (!supabase) {
     return {
       ok: false,
-      message:
-        'Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured yet. Use Preview Mode below to test the Admin Panel locally.',
+      message: SUPABASE_MISSING_CONFIG_ERROR,
     };
   }
 
@@ -119,174 +72,99 @@ export async function signInAdminWithPassword(
       },
       message: 'Signed in securely via Supabase Auth.',
     };
-  } catch {
+  } catch (err) {
     return {
       ok: false,
-      message: 'Network error contacting Supabase Auth. Please check your connection.',
+      message: err instanceof Error ? err.message : 'Network error contacting Supabase Auth.',
     };
   }
-}
-
-/**
- * Preview-only local admin entry strictly available ONLY when Supabase env vars are unset.
- * Never active when a real Supabase backend is configured.
- */
-export function signInAdminPreview(
-  email: string
-): { ok: boolean; session?: AdminSession; message: string } {
-  if (getSupabaseConfig().enabled) {
-    return {
-      ok: false,
-      message: 'Preview login is disabled when Supabase Auth is connected.',
-    };
-  }
-
-  if (!isAuthorizedAdminEmail(email)) {
-    return {
-      ok: false,
-      message: 'Unauthorized Admin Email. Access is restricted strictly to the Principal Broker.',
-    };
-  }
-
-  return {
-    ok: true,
-    session: {
-      email: AUTHORIZED_ADMIN_EMAIL,
-      accessToken: null,
-      mode: 'demo',
-      authenticatedAt: new Date().toISOString(),
-    },
-    message: 'Signed in to local preview mode.',
-  };
 }
 
 /**
  * Sign out from Supabase Auth and clear in-memory session.
  */
 export async function signOutAdmin(): Promise<void> {
-  const supabase = getSupabaseClient();
   if (!supabase) return;
-  try {
-    await supabase.auth.signOut();
-  } catch {
-    // Ignore sign-out network errors
+  const { error } = await supabase.auth.signOut();
+  if (error) {
+    throw new Error(error.message);
   }
 }
 
 /**
- * RLS-Compatible Public Read: fetches ONLY `status = 'approved'` rows from Supabase.
- * Returns null if Supabase is not configured so the app seamlessly uses local state.
+ * RLS-Compatible Public Read: ALWAYS fetches `status = 'approved'` rows from live Supabase `properties` table.
+ * Throws exact `error.message` if Supabase is unconfigured or the query fails.
  */
-export async function fetchApprovedPropertiesFromSupabase(): Promise<PropertyListing[] | null> {
-  const supabase = getSupabaseClient();
-  if (!supabase) return null;
+export async function fetchApprovedPropertiesFromSupabase(): Promise<PropertyListing[]> {
+  const client = requireSupabaseClient();
 
-  try {
-    const { data, error } = await supabase
-      .from('properties')
-      .select('*')
-      .eq('status', 'approved')
-      .order('created_at', { ascending: false });
+  const { data, error } = await client
+    .from('properties')
+    .select('*')
+    .eq('status', 'approved')
+    .order('created_at', { ascending: false });
 
-    if (error || !Array.isArray(data)) return null;
-    return data.map((row) => mapRowToProperty(row as Record<string, unknown>));
-  } catch {
-    return null;
+  if (error) {
+    throw new Error(error.message);
   }
+
+  return (data ?? []).map((row) => mapRowToProperty(row as Record<string, unknown>));
 }
 
 /**
- * RLS-Compatible Admin Read: fetches all properties (including pending) for the authenticated admin.
+ * RLS-Compatible Admin Read: fetches all properties (including pending) from live Supabase `properties` table.
+ * Throws exact `error.message` on failure.
  */
 export async function fetchAllPropertiesForAdminFromSupabase(
   session: AdminSession
-): Promise<PropertyListing[] | null> {
-  const supabase = getSupabaseClient();
-  if (!supabase || session.mode !== 'supabase' || !session.accessToken) return null;
-
-  try {
-    const { data, error } = await supabase
-      .from('properties')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error || !Array.isArray(data)) return null;
-    return data.map((row) => mapRowToProperty(row as Record<string, unknown>));
-  } catch {
-    return null;
+): Promise<PropertyListing[]> {
+  if (session.mode !== 'supabase' || !session.accessToken) {
+    throw new Error('Admin authentication session required.');
   }
+
+  const client = requireSupabaseClient();
+  const { data, error } = await client
+    .from('properties')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return (data ?? []).map((row) => mapRowToProperty(row as Record<string, unknown>));
 }
 
 /**
- * RLS-Compatible Admin Read: fetches site visit leads for the authenticated admin.
+ * RLS-Compatible Admin Read: fetches site visit leads from live Supabase `site_visit_leads` table.
+ * Throws exact `error.message` on failure.
  */
 export async function fetchLeadsForAdminFromSupabase(
   session: AdminSession
-): Promise<SiteVisitLead[] | null> {
-  const supabase = getSupabaseClient();
-  if (!supabase || session.mode !== 'supabase' || !session.accessToken) return null;
-
-  try {
-    const { data, error } = await supabase
-      .from('site_visit_leads')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error || !Array.isArray(data)) return null;
-    return data.map((row) => mapRowToLead(row as Record<string, unknown>));
-  } catch {
-    return null;
+): Promise<SiteVisitLead[]> {
+  if (session.mode !== 'supabase' || !session.accessToken) {
+    throw new Error('Admin authentication session required.');
   }
+
+  const client = requireSupabaseClient();
+  const { data, error } = await client
+    .from('site_visit_leads')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return (data ?? []).map((row) => mapRowToLead(row as Record<string, unknown>));
 }
 
 const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 /**
- * Converts a local image file to a compressed JPEG data URL for offline/preview fallback
- * when Supabase Storage env vars are not configured.
- */
-function fileToCompressedDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => {
-        if (typeof reader.result === 'string') {
-          resolve(reader.result);
-        } else {
-          reject(new Error(`Invalid image file: ${file.name}`));
-        }
-      };
-      img.onload = () => {
-        const maxDim = 1200;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(typeof reader.result === 'string' ? reader.result : '');
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
-      };
-      img.src = typeof reader.result === 'string' ? reader.result : '';
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-/**
  * Uploads selected property image files directly to the Supabase Storage bucket `property-images`
  * using `Date.now() + '-' + sanitizedFileName`, and returns their public URLs via `getPublicUrl`.
- * Falls back cleanly to compressed local image data URLs only when Supabase is not configured.
+ * Throws/returns the exact Supabase error.message on failure without local fallback.
  */
 export async function uploadPropertyImagesToSupabase(
   files: File[]
@@ -308,14 +186,8 @@ export async function uploadPropertyImagesToSupabase(
     }
   }
 
-  const supabase = getSupabaseClient();
   if (!supabase) {
-    try {
-      const previewUrls = await Promise.all(files.map(fileToCompressedDataUrl));
-      return { ok: true, urls: previewUrls.filter(Boolean) };
-    } catch {
-      return { ok: false, urls: [], error: 'Unable to process selected photo(s).' };
-    }
+    return { ok: false, urls: [], error: SUPABASE_MISSING_CONFIG_ERROR };
   }
 
   const uploadedUrls: string[] = [];
@@ -336,7 +208,7 @@ export async function uploadPropertyImagesToSupabase(
       return {
         ok: false,
         urls: uploadedUrls,
-        error: `Photo upload failed (${file.name}): ${uploadError.message}`,
+        error: uploadError.message,
       };
     }
 
@@ -348,7 +220,7 @@ export async function uploadPropertyImagesToSupabase(
       return {
         ok: false,
         urls: uploadedUrls,
-        error: `Uploaded "${file.name}", but could not retrieve its public URL.`,
+        error: `Uploaded "${file.name}", but failed to retrieve public URL.`,
       };
     }
 
@@ -359,147 +231,149 @@ export async function uploadPropertyImagesToSupabase(
 }
 
 /**
- * RLS-Compatible Public Insert: strictly forces `status: 'pending'` and `verified_by_aaditya: false`.
+ * Builds an insert payload matching the exact column names of the Supabase `properties` table.
  */
-export async function submitPendingPropertyToSupabase(
-  listing: PropertyListing
-): Promise<boolean> {
-  const supabase = getSupabaseClient();
-  if (!supabase) return false;
+function buildPropertyDbPayload(
+  listing: PropertyListing,
+  overrides: { status: 'pending' | 'approved'; verifiedByAaditya: boolean }
+) {
+  return {
+    id: listing.id,
+    listing_type: listing.listingType,
+    title: listing.title,
+    category: listing.category,
+    locality: listing.locality,
+    sub_locality: listing.subLocality || '',
+    price_inr: listing.priceInr,
+    area: listing.area,
+    area_unit: listing.areaUnit,
+    bhk: listing.bhk || '',
+    description: listing.description,
+    amenities: listing.amenities,
+    image_url: listing.imageUrl,
+    fallback_image_url: listing.fallbackImageUrl,
+    verified_by_aaditya: overrides.verifiedByAaditya,
+    status: overrides.status,
+    owner_name: listing.ownerName || '',
+    owner_phone: listing.ownerPhone || '',
+    created_at: listing.createdAt,
+  };
+}
 
-  try {
-    const { error } = await supabase.from('properties').insert({
-      id: listing.id,
-      listing_type: listing.listingType,
-      title: listing.title,
-      category: listing.category,
-      locality: listing.locality,
-      sub_locality: listing.subLocality || '',
-      price_inr: listing.priceInr,
-      area: listing.area,
-      area_unit: listing.areaUnit,
-      bhk: listing.bhk || '',
-      description: listing.description,
-      amenities: listing.amenities,
-      image_url: listing.imageUrl,
-      fallback_image_url: listing.fallbackImageUrl,
-      verified_by_aaditya: false,
-      status: 'pending', // RLS strictly enforces public inserts must be pending
-      owner_name: listing.ownerName || '',
-      owner_phone: listing.ownerPhone || '',
-      created_at: listing.createdAt,
-    });
-    return !error;
-  } catch {
-    return false;
+/**
+ * RLS-Compatible Public Insert: strictly forces `status: 'pending'` and `verified_by_aaditya: false`.
+ * Throws exact `error.message` if Supabase insert fails.
+ */
+export async function submitPendingPropertyToSupabase(listing: PropertyListing): Promise<void> {
+  const client = requireSupabaseClient();
+
+  const payload = buildPropertyDbPayload(listing, {
+    status: 'pending',
+    verifiedByAaditya: false,
+  });
+
+  const { error } = await client.from('properties').insert(payload);
+
+  if (error) {
+    throw new Error(error.message);
   }
 }
 
 /**
  * RLS-Compatible Admin Insert: allows authenticated Principal Broker (jhaa70250@gmail.com)
- * to publish a verified property directly.
+ * to publish a verified property directly to Supabase `properties`.
+ * Throws exact `error.message` if insert fails.
  */
 export async function submitApprovedPropertyByAdminToSupabase(
   listing: PropertyListing,
   session: AdminSession
-): Promise<boolean> {
-  const supabase = getSupabaseClient();
-  if (!supabase || session.mode !== 'supabase' || !session.accessToken) return false;
+): Promise<void> {
+  if (session.mode !== 'supabase' || !session.accessToken) {
+    throw new Error('Admin authentication session required.');
+  }
 
-  try {
-    const { error } = await supabase.from('properties').insert({
-      id: listing.id,
-      listing_type: listing.listingType,
-      title: listing.title,
-      category: listing.category,
-      locality: listing.locality,
-      sub_locality: listing.subLocality || '',
-      price_inr: listing.priceInr,
-      area: listing.area,
-      area_unit: listing.areaUnit,
-      bhk: listing.bhk || '',
-      description: listing.description,
-      amenities: listing.amenities,
-      image_url: listing.imageUrl,
-      fallback_image_url: listing.fallbackImageUrl,
-      verified_by_aaditya: true,
-      status: 'approved',
-      owner_name: listing.ownerName || '',
-      owner_phone: listing.ownerPhone || '',
-      created_at: listing.createdAt,
-    });
-    return !error;
-  } catch {
-    return false;
+  const client = requireSupabaseClient();
+  const payload = buildPropertyDbPayload(listing, {
+    status: 'approved',
+    verifiedByAaditya: true,
+  });
+
+  const { error } = await client.from('properties').insert(payload);
+
+  if (error) {
+    throw new Error(error.message);
   }
 }
 
 /**
  * RLS-Compatible Public Insert for Site Visit Leads.
+ * Throws exact `error.message` if insert fails.
  */
-export async function submitSiteVisitLeadToSupabase(lead: SiteVisitLead): Promise<boolean> {
-  const supabase = getSupabaseClient();
-  if (!supabase) return false;
+export async function submitSiteVisitLeadToSupabase(lead: SiteVisitLead): Promise<void> {
+  const client = requireSupabaseClient();
 
-  try {
-    const { error } = await supabase.from('site_visit_leads').insert({
-      id: lead.id,
-      property_id: lead.propertyId,
-      property_title: lead.propertyTitle,
-      property_locality: lead.propertyLocality,
-      listing_type: lead.listingType,
-      buyer_name: lead.buyerName,
-      buyer_phone: lead.buyerPhone,
-      preferred_date: lead.preferredDate,
-      time_slot: lead.timeSlot,
-      created_at: lead.createdAt,
-    });
-    return !error;
-  } catch {
-    return false;
+  const { error } = await client.from('site_visit_leads').insert({
+    id: lead.id,
+    property_id: lead.propertyId,
+    property_title: lead.propertyTitle,
+    property_locality: lead.propertyLocality,
+    listing_type: lead.listingType,
+    buyer_name: lead.buyerName,
+    buyer_phone: lead.buyerPhone,
+    preferred_date: lead.preferredDate,
+    time_slot: lead.timeSlot,
+    created_at: lead.createdAt,
+  });
+
+  if (error) {
+    throw new Error(error.message);
   }
 }
 
 /**
- * RLS-Compatible Admin Mutation: Update property status (approve/reject) using authenticated Supabase session.
+ * RLS-Compatible Admin Mutation: Update property status (approve/reject) in Supabase `properties`.
+ * Throws exact `error.message` if update fails.
  */
 export async function updatePropertyStatusInSupabase(
   propertyId: string,
   status: 'approved' | 'rejected',
   session: AdminSession
-): Promise<boolean> {
-  const supabase = getSupabaseClient();
-  if (!supabase || session.mode !== 'supabase' || !session.accessToken) return false;
+): Promise<void> {
+  if (session.mode !== 'supabase' || !session.accessToken) {
+    throw new Error('Admin authentication session required.');
+  }
 
-  try {
-    const { error } = await supabase
-      .from('properties')
-      .update({
-        status,
-        verified_by_aaditya: status === 'approved',
-      })
-      .eq('id', propertyId);
-    return !error;
-  } catch {
-    return false;
+  const client = requireSupabaseClient();
+  const { error } = await client
+    .from('properties')
+    .update({
+      status,
+      verified_by_aaditya: status === 'approved',
+    })
+    .eq('id', propertyId);
+
+  if (error) {
+    throw new Error(error.message);
   }
 }
 
 /**
- * RLS-Compatible Admin Mutation: Delete a live property listing using authenticated Supabase session.
+ * RLS-Compatible Admin Mutation: Delete a property listing from Supabase `properties`.
+ * Throws exact `error.message` if delete fails.
  */
 export async function deletePropertyInSupabase(
   propertyId: string,
   session: AdminSession
-): Promise<boolean> {
-  const supabase = getSupabaseClient();
-  if (!supabase || session.mode !== 'supabase' || !session.accessToken) return false;
+): Promise<void> {
+  if (session.mode !== 'supabase' || !session.accessToken) {
+    throw new Error('Admin authentication session required.');
+  }
 
-  try {
-    const { error } = await supabase.from('properties').delete().eq('id', propertyId);
-    return !error;
-  } catch {
-    return false;
+  const client = requireSupabaseClient();
+  const { error } = await client.from('properties').delete().eq('id', propertyId);
+
+  if (error) {
+    throw new Error(error.message);
   }
 }
 

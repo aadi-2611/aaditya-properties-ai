@@ -169,8 +169,12 @@ export function PostPropertySection({ onSubmitPendingProperty }: PostPropertySec
       setDescription('');
       setOwnerName('');
       setOwnerPhone('');
-    } catch {
-      setErrorMsg('Could not submit your listing. Please try again.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save your listing to Supabase.'
+      );
     } finally {
       setIsUploadingPhotos(false);
       setIsSubmitting(false);

@@ -1,4 +1,4 @@
-import { MessageCircle, RotateCcw } from 'lucide-react';
+import { AlertCircle, Loader2, MessageCircle, RefreshCw, RotateCcw } from 'lucide-react';
 import { FilterState, PropertyListing } from '../types/realEstate';
 import { BROKER_PHONE_RAW, buildWhatsAppUrl } from '../lib/security';
 import { PropertyCard } from './PropertyCard';
@@ -6,6 +6,9 @@ import { PropertyCard } from './PropertyCard';
 interface PropertyGridProps {
   properties: PropertyListing[];
   totalApprovedCount: number;
+  isLoading: boolean;
+  loadError: string;
+  onRetryFetch: () => void;
   filters: FilterState;
   onChangeListingType: (type: 'all' | 'sale' | 'rent') => void;
   onResetFilters: () => void;
@@ -15,6 +18,9 @@ interface PropertyGridProps {
 export function PropertyGrid({
   properties,
   totalApprovedCount,
+  isLoading,
+  loadError,
+  onRetryFetch,
   filters,
   onChangeListingType,
   onResetFilters,
@@ -42,10 +48,16 @@ export function PropertyGrid({
               Featured Properties to Buy &amp; Rent
             </h2>
             <p className="mt-2 text-sm text-slate-600 tabular-nums">
-              Showing <span className="font-semibold text-[#0F172A]">{properties.length}</span> of{' '}
-              <span className="font-semibold text-[#0F172A]">{totalApprovedCount}</span> verified
-              listings
-              {filters.location ? ` matching "${filters.location}"` : ''}
+              {isLoading ? (
+                <span>Loading verified listings from Supabase...</span>
+              ) : (
+                <>
+                  Showing <span className="font-semibold text-[#0F172A]">{properties.length}</span> of{' '}
+                  <span className="font-semibold text-[#0F172A]">{totalApprovedCount}</span> verified
+                  listings
+                  {filters.location ? ` matching "${filters.location}"` : ''}
+                </>
+              )}
             </p>
           </div>
 
@@ -76,8 +88,41 @@ export function PropertyGrid({
           </div>
         </div>
 
-        {/* Grid or Empty State */}
-        {properties.length > 0 ? (
+        {/* Supabase Fetch Error State */}
+        {loadError && !isLoading && (
+          <div
+            role="alert"
+            className="mb-8 rounded-2xl bg-red-50 border border-red-200 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="font-display text-sm font-bold text-red-900">
+                  Failed to fetch properties from Supabase
+                </h3>
+                <p className="text-xs sm:text-sm text-red-700 mt-1 break-words">{loadError}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onRetryFetch}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry Fetch</span>
+            </button>
+          </div>
+        )}
+
+        {/* Loading State */}
+        {isLoading ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center">
+            <Loader2 className="w-7 h-7 text-[#D97706] animate-spin mx-auto mb-3" />
+            <p className="text-sm font-semibold text-[#0F172A]">
+              Fetching verified properties from Supabase...
+            </p>
+          </div>
+        ) : properties.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-7">
             {properties.map((property) => (
               <PropertyCard
@@ -90,21 +135,26 @@ export function PropertyGrid({
         ) : (
           <div className="bg-white rounded-2xl border border-slate-200 p-10 sm:p-14 text-center max-w-2xl mx-auto">
             <h3 className="font-display text-xl font-bold text-[#0F172A]">
-              No matching verified properties right now
+              {totalApprovedCount === 0
+                ? 'No approved properties published yet'
+                : 'No matching verified properties right now'}
             </h3>
             <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-              Try clearing your filters to view all active homes, plots, and commercial listings—or
-              message Aaditya directly for off-market inventory in your preferred sector.
+              {totalApprovedCount === 0
+                ? 'Listings submitted via Post Property or approved in the Admin Panel will appear here directly from Supabase.'
+                : 'Try clearing your filters to view all active homes, plots, and commercial listings—or message Aaditya directly for off-market inventory in your preferred sector.'}
             </p>
             <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={onResetFilters}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>Reset All Filters</span>
-              </button>
+              {totalApprovedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onResetFilters}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Reset All Filters</span>
+                </button>
+              )}
               <a
                 href={customRequirementHref}
                 target="_blank"

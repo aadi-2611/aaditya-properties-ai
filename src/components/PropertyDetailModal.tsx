@@ -149,8 +149,12 @@ export function PropertyDetailModal({
       await onBookSiteVisit(lead);
       recordSubmissionCooldown('site_visit');
       setSubmittedLead(lead);
-    } catch {
-      setErrorMsg('Could not save your visit request. Please try again or call Aaditya directly.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save your visit request to Supabase.'
+      );
     } finally {
       setIsSubmitting(false);
     }
