@@ -7,6 +7,7 @@ import {
   fetchApprovedPropertiesFromSupabase,
   fetchLeadsForAdminFromSupabase,
   signOutAdmin,
+  submitApprovedPropertyByAdminToSupabase,
   submitPendingPropertyToSupabase,
   submitSiteVisitLeadToSupabase,
   updatePropertyStatusInSupabase,
@@ -226,6 +227,17 @@ export default function App() {
     await deletePropertyInSupabase(id, adminSession);
   };
 
+  const handleAdminAddApprovedProperty = async (listing: PropertyListing) => {
+    if (!adminSession) return;
+    const enforcedApproved: PropertyListing = {
+      ...listing,
+      status: 'approved',
+      verifiedByAaditya: true,
+    };
+    setProperties((prev) => [enforcedApproved, ...prev]);
+    await submitApprovedPropertyByAdminToSupabase(enforcedApproved, adminSession);
+  };
+
   const handleAdminAuthenticated = async (session: AdminSession) => {
     setAdminSession(session);
     if (session.mode === 'supabase') {
@@ -308,6 +320,7 @@ export default function App() {
         onApproveProperty={handleApproveProperty}
         onRejectProperty={handleRejectProperty}
         onDeleteProperty={handleDeleteProperty}
+        onAddApprovedProperty={handleAdminAddApprovedProperty}
       />
     </div>
   );

@@ -16,21 +16,35 @@ import {
   Clock,
   Building2,
   Users,
+  PlusCircle,
+  Loader2,
 } from 'lucide-react';
-import { AdminSession, PropertyListing, SiteVisitLead } from '../types/realEstate';
+import {
+  AdminSession,
+  AreaUnit,
+  ListingType,
+  PropertyCategory,
+  PropertyListing,
+  SiteVisitLead,
+} from '../types/realEstate';
 import {
   AUTHORIZED_ADMIN_EMAIL,
   PRINCIPAL_BROKER,
   buildWhatsAppUrl,
   formatIndianPrice,
   isAuthorizedAdminEmail,
+  parsePositiveNumber,
+  sanitizeText,
 } from '../lib/security';
 import {
   getSupabaseConfig,
   signInAdminPreview,
   signInAdminWithPassword,
+  uploadPropertyImagesToSupabase,
 } from '../lib/supabaseClient';
+import { FEATURED_LOCATIONS, LOCAL_CATEGORY_IMAGES, PROPERTY_CATEGORIES } from '../data/properties';
 import { SmartPropertyImage } from './SmartPropertyImage';
+import { PropertyPhotoUploader, SelectedPhotoItem } from './PropertyPhotoUploader';
 
 interface AdminPanelModalProps {
   isOpen: boolean;
@@ -43,9 +57,10 @@ interface AdminPanelModalProps {
   onApproveProperty: (id: string) => Promise<void>;
   onRejectProperty: (id: string) => Promise<void>;
   onDeleteProperty: (id: string) => Promise<void>;
+  onAddApprovedProperty: (listing: PropertyListing) => Promise<void>;
 }
 
-type AdminTab = 'pending' | 'live' | 'leads';
+type AdminTab = 'pending' | 'live' | 'leads' | 'add';
 
 export function AdminPanelModal({
   isOpen,
@@ -58,6 +73,7 @@ export function AdminPanelModal({
   onApproveProperty,
   onRejectProperty,
   onDeleteProperty,
+  onAddApprovedProperty,
 }: AdminPanelModalProps) {
   const [emailInput, setEmailInput] = useState(AUTHORIZED_ADMIN_EMAIL);
   const [passwordInput, setPasswordInput] = useState('');
@@ -69,6 +85,21 @@ export function AdminPanelModal({
   const [liveFilter, setLiveFilter] = useState<'all' | 'sale' | 'rent'>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState('');
+
+  // Admin "Add Property" form state
+  const [newListingType, setNewListingType] = useState<ListingType>('sale');
+  const [newTitle, setNewTitle] = useState('');
+  const [newCategory, setNewCategory] = useState<PropertyCategory>('Builder Floor');
+  const [newLocality, setNewLocality] = useState('Pitampura');
+  const [newPriceInput, setNewPriceInput] = useState('');
+  const [newAreaInput, setNewAreaInput] = useState('');
+  const [newAreaUnit, setNewAreaUnit] = useState<AreaUnit>('sq. ft.');
+  const [newBhk, setNewBhk] = useState('3 BHK');
+  const [newDescription, setNewDescription] = useState('');
+  const [newPhotos, setNewPhotos] = useState<SelectedPhotoItem[]>([]);
+  const [adminAddError, setAdminAddError] = useState('');
+  const [isAdminUploadingPhotos, setIsAdminUploadingPhotos] = useState(false);
+  const [isAdminSavingProperty, setIsAdminSavingProperty] = useState(false);
 
   const supabaseEnabled = getSupabaseConfig().enabled;
 
@@ -156,6 +187,105 @@ export function AdminPanelModal({
     await onDeleteProperty(item.id);
     setConfirmDeleteId(null);
     triggerBanner(`Removed "${item.title}" from live listings.`);
+  };
+
+  const handleAdminAddProperty = async (e: FormEvent) => {
+    e.preventDefault();
+    setAdminAddError('');
+
+    const cleanTitle = sanitizeText(newTitle, 120);
+    const cleanLocality = sanitizeText(newLocality, 80);
+    const cleanBhk = sanitizeText(newBhk, 40);
+    const cleanDesc = sanitizeText(
+      newDescription ||
+        `Verified ${newCategory} in ${cleanLocality}, inspected and listed directly by Principal Broker ${PRINCIPAL_BROKER}.`,
+      450
+    );
+
+    if (cleanTitle.length < 6) {
+      setAdminAddError('Please enter a property title (at least 6 characters).');
+      return;
+    }
+
+    if (cleanLocality.length < 2) {
+      setAdminAddError('Please enter a valid locality or sector name.');
+      return;
+    }
+
+    const validPrice = parsePositiveNumber(newPriceInput);
+    if (!validPrice) {
+      setAdminAddError('Please enter a valid positive price in ₹.');
+      return;
+    }
+
+    const validArea = parsePositiveNumber(newAreaInput, 1_000_000);
+    if (!validArea) {
+      setAdminAddError('Please enter a valid positive area.');
+      return;
+    }
+
+    if (newPhotos.length === 0) {
+      setAdminAddError('Please choose at least one property photo from your gallery.');
+      return;
+    }
+
+    const fallbackImg = LOCAL_CATEGORY_IMAGES[newCategory];
+    setIsAdminSavingProperty(true);
+    setIsAdminUploadingPhotos(true);
+
+    try {
+      const uploadResult = await uploadPropertyImagesToSupabase(
+        newPhotos.map((item) => item.file)
+      );
+      setIsAdminUploadingPhotos(false);
+
+      if (!uploadResult.ok || uploadResult.urls.length === 0) {
+        setAdminAddError(
+          uploadResult.error || 'Failed to upload property photos. Please try again.'
+        );
+        return;
+      }
+
+      const createdListing: PropertyListing = {
+        id: `prop-admin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        listingType: newListingType,
+        title: cleanTitle,
+        category: newCategory,
+        locality: cleanLocality,
+        priceInr: validPrice,
+        area: validArea,
+        areaUnit: newAreaUnit,
+        bhk: cleanBhk || newCategory,
+        possession: 'Ready to Move',
+        description: cleanDesc,
+        amenities: [
+          'Verified by Aaditya',
+          'Direct Site Visit Available',
+          'Clear Title Documentation',
+        ],
+        imageUrl: uploadResult.urls[0],
+        fallbackImageUrl: fallbackImg,
+        galleryUrls: uploadResult.urls,
+        verifiedByAaditya: true,
+        status: 'approved',
+        createdAt: new Date().toISOString(),
+      };
+
+      await onAddApprovedProperty(createdListing);
+      newPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      setNewPhotos([]);
+      setNewTitle('');
+      setNewPriceInput('');
+      setNewAreaInput('');
+      setNewDescription('');
+      setActiveTab('live');
+      triggerBanner(`Published "${cleanTitle}" directly to live listings.`);
+    } catch {
+      setAdminAddError('Unable to publish property. Please try again.');
+    } finally {
+      setIsAdminUploadingPhotos(false);
+      setIsAdminSavingProperty(false);
+    }
   };
 
   return (
@@ -404,6 +534,19 @@ export function AdminPanelModal({
               >
                 <Users className="w-4 h-4 text-sky-400" />
                 <span>Site Visit Leads ({leads.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('add')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'add'
+                    ? 'bg-[#0F172A] text-white'
+                    : 'bg-white border border-slate-200 text-slate-600 hover:text-[#0F172A]'
+                }`}
+              >
+                <PlusCircle className="w-4 h-4 text-[#F59E0B]" />
+                <span>Add Property</span>
               </button>
             </div>
 
@@ -663,6 +806,246 @@ export function AdminPanelModal({
                   })
                 )}
               </div>
+            )}
+
+            {/* Tab 4: Admin Direct Add Property (Supabase Storage Upload) */}
+            {activeTab === 'add' && (
+              <form
+                onSubmit={handleAdminAddProperty}
+                className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-5"
+                noValidate
+              >
+                <div>
+                  <h3 className="font-display text-lg font-bold text-[#0F172A]">
+                    Add &amp; Publish Verified Property
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Properties added here publish immediately with the &ldquo;Verified by
+                    Aaditya&rdquo; seal.
+                  </p>
+                </div>
+
+                {/* Listing Type */}
+                <div className="grid grid-cols-2 gap-2.5 p-1 bg-slate-50 border border-slate-200 rounded-xl max-w-sm">
+                  <button
+                    type="button"
+                    onClick={() => setNewListingType('sale')}
+                    className={`py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
+                      newListingType === 'sale'
+                        ? 'bg-[#059669] text-white'
+                        : 'text-slate-600 hover:text-[#0F172A]'
+                    }`}
+                  >
+                    For Sale
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewListingType('rent')}
+                    className={`py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
+                      newListingType === 'rent'
+                        ? 'bg-[#1D4ED8] text-white'
+                        : 'text-slate-600 hover:text-[#0F172A]'
+                    }`}
+                  >
+                    For Rent
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="md:col-span-2">
+                    <label
+                      htmlFor="admin-add-title"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      Property Title *
+                    </label>
+                    <input
+                      id="admin-add-title"
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={newTitle}
+                      onChange={(e) => setNewTitle(e.target.value)}
+                      placeholder="e.g., 4 BHK Newly Constructed Builder Floor in Pitampura"
+                      className="w-full h-11 px-3.5 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#0F172A] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-add-category"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      Property Category *
+                    </label>
+                    <select
+                      id="admin-add-category"
+                      value={newCategory}
+                      onChange={(e) => setNewCategory(e.target.value as PropertyCategory)}
+                      className="w-full h-11 px-3.5 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#0F172A] focus:outline-none cursor-pointer"
+                    >
+                      {PROPERTY_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-add-locality"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      Locality / Sector *
+                    </label>
+                    <input
+                      id="admin-add-locality"
+                      type="text"
+                      list="admin-add-localities"
+                      required
+                      maxLength={80}
+                      value={newLocality}
+                      onChange={(e) => setNewLocality(e.target.value)}
+                      placeholder="e.g., South Delhi"
+                      className="w-full h-11 px-3.5 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#0F172A] focus:outline-none"
+                    />
+                    <datalist id="admin-add-localities">
+                      {FEATURED_LOCATIONS.map((loc) => (
+                        <option key={loc} value={loc} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label
+                      htmlFor="admin-add-price"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      {newListingType === 'sale' ? 'Asking Price (₹) *' : 'Monthly Rent (₹) *'}
+                    </label>
+                    <input
+                      id="admin-add-price"
+                      type="number"
+                      min={1}
+                      required
+                      value={newPriceInput}
+                      onChange={(e) => setNewPriceInput(e.target.value)}
+                      placeholder={newListingType === 'sale' ? '24500000' : '55000'}
+                      className="w-full h-11 px-3.5 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#0F172A] focus:outline-none tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-add-area"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      Area *
+                    </label>
+                    <div className="flex">
+                      <input
+                        id="admin-add-area"
+                        type="number"
+                        min={1}
+                        required
+                        value={newAreaInput}
+                        onChange={(e) => setNewAreaInput(e.target.value)}
+                        placeholder="2250"
+                        className="w-full h-11 px-3 text-sm rounded-l-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#0F172A] focus:outline-none tabular-nums"
+                      />
+                      <select
+                        aria-label="Area Unit"
+                        value={newAreaUnit}
+                        onChange={(e) => setNewAreaUnit(e.target.value as AreaUnit)}
+                        className="h-11 px-2 text-xs font-medium rounded-r-xl border border-l-0 border-slate-200 bg-slate-100 text-[#0F172A] cursor-pointer"
+                      >
+                        <option value="sq. ft.">sq. ft.</option>
+                        <option value="sq. yds.">sq. yds.</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-add-bhk"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      BHK / Spec
+                    </label>
+                    <input
+                      id="admin-add-bhk"
+                      type="text"
+                      maxLength={40}
+                      value={newBhk}
+                      onChange={(e) => setNewBhk(e.target.value)}
+                      placeholder="e.g., 4 BHK"
+                      className="w-full h-11 px-3.5 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#0F172A] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Direct Gallery Photo Upload (Supabase Storage) */}
+                <PropertyPhotoUploader
+                  photos={newPhotos}
+                  onChangePhotos={setNewPhotos}
+                  onError={setAdminAddError}
+                  isUploading={isAdminUploadingPhotos}
+                  disabled={isAdminSavingProperty}
+                />
+
+                <div>
+                  <label
+                    htmlFor="admin-add-desc"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Property Description
+                  </label>
+                  <textarea
+                    id="admin-add-desc"
+                    rows={2}
+                    maxLength={400}
+                    value={newDescription}
+                    onChange={(e) => setNewDescription(e.target.value)}
+                    placeholder="Highlights, floor, lift, parking, facing, freehold status..."
+                    className="w-full p-3 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#0F172A] focus:outline-none resize-none"
+                  />
+                </div>
+
+                {adminAddError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{adminAddError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isAdminSavingProperty}
+                  className="inline-flex items-center justify-center gap-2 px-6 h-11 rounded-xl bg-[#059669] hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  {isAdminUploadingPhotos ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>Uploading photos...</span>
+                    </>
+                  ) : (
+                    <>
+                      <PlusCircle className="w-4 h-4" aria-hidden="true" />
+                      <span>
+                        {isAdminSavingProperty
+                          ? 'Publishing Property...'
+                          : 'Publish Verified Property'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </form>
             )}
           </div>
         )}

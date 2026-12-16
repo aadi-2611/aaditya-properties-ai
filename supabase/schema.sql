@@ -64,3 +64,23 @@ create policy "admin_full_access_leads"
   on public.site_visit_leads for all
   using (lower(auth.jwt() ->> 'email') = 'jhaa70250@gmail.com')
   with check (lower(auth.jwt() ->> 'email') = 'jhaa70250@gmail.com');
+
+-- Supabase Storage bucket for direct property photo uploads
+insert into storage.buckets (id, name, public)
+values ('property-images', 'property-images', true)
+on conflict (id) do nothing;
+
+create policy "public_read_property_images"
+  on storage.objects for select
+  using (bucket_id = 'property-images');
+
+create policy "public_upload_property_images"
+  on storage.objects for insert
+  with check (bucket_id = 'property-images');
+
+create policy "admin_delete_property_images"
+  on storage.objects for delete
+  using (
+    bucket_id = 'property-images'
+    and lower(auth.jwt() ->> 'email') = 'jhaa70250@gmail.com'
+  );

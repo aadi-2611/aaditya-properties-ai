@@ -29,6 +29,7 @@ export interface PropertyListing {
   amenities: string[];
   imageUrl: string;
   fallbackImageUrl: string;
+  galleryUrls?: string[];
   verifiedByAaditya: boolean;
   status: PropertyStatus;
   ownerName?: string;

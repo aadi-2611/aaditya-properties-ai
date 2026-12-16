@@ -62,6 +62,7 @@ export function PropertyDetailModal({
   const [errorMsg, setErrorMsg] = useState('');
   const [submittedLead, setSubmittedLead] = useState<SiteVisitLead | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [activePhotoIndex, setActivePhotoIndex] = useState(0);
 
   useEffect(() => {
     if (!property) return;
@@ -72,6 +73,7 @@ export function PropertyDetailModal({
     setHoneypot('');
     setErrorMsg('');
     setSubmittedLead(null);
+    setActivePhotoIndex(0);
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -197,16 +199,44 @@ export function PropertyDetailModal({
         <div className="grid grid-cols-1 lg:grid-cols-12">
           {/* Left Column: Visual, Overview & Amenities */}
           <div className="lg:col-span-7 p-5 sm:p-7 space-y-6 border-b lg:border-b-0 lg:border-r border-slate-200">
-            <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden">
-              <SmartPropertyImage
-                src={property.imageUrl}
-                fallbackSrc={property.fallbackImageUrl}
-                alt={property.title}
-              />
-              {property.verifiedByAaditya && (
-                <div className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F172A]/85 text-white text-xs font-semibold">
-                  <ShieldCheck className="w-4 h-4 text-[#34D399]" aria-hidden="true" />
-                  <span>Physically Verified by {PRINCIPAL_BROKER}</span>
+            <div className="space-y-3">
+              <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden">
+                <SmartPropertyImage
+                  src={
+                    property.galleryUrls && property.galleryUrls[activePhotoIndex]
+                      ? property.galleryUrls[activePhotoIndex]
+                      : property.imageUrl
+                  }
+                  fallbackSrc={property.fallbackImageUrl}
+                  alt={property.title}
+                />
+                {property.verifiedByAaditya && (
+                  <div className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F172A]/85 text-white text-xs font-semibold">
+                    <ShieldCheck className="w-4 h-4 text-[#34D399]" aria-hidden="true" />
+                    <span>Physically Verified by {PRINCIPAL_BROKER}</span>
+                  </div>
+                )}
+              </div>
+
+              {property.galleryUrls && property.galleryUrls.length > 1 && (
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {property.galleryUrls.map((url, idx) => (
+                    <button
+                      key={`${url}-${idx}`}
+                      type="button"
+                      onClick={() => setActivePhotoIndex(idx)}
+                      aria-label={`View property photo ${idx + 1}`}
+                      className={`relative w-16 h-12 rounded-lg overflow-hidden shrink-0 border-2 transition-colors cursor-pointer ${
+                        activePhotoIndex === idx ? 'border-[#D97706]' : 'border-transparent opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <SmartPropertyImage
+                        src={url}
+                        fallbackSrc={property.fallbackImageUrl}
+                        alt={`${property.title} thumbnail ${idx + 1}`}
+                      />
+                    </button>
+                  ))}
                 </div>
               )}
             </div>

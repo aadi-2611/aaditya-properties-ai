@@ -239,6 +239,125 @@ export async function fetchLeadsForAdminFromSupabase(
   }
 }
 
+const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+/**
+ * Converts a local image file to a compressed JPEG data URL for offline/preview fallback
+ * when Supabase Storage env vars are not configured.
+ */
+function fileToCompressedDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => {
+        if (typeof reader.result === 'string') {
+          resolve(reader.result);
+        } else {
+          reject(new Error(`Invalid image file: ${file.name}`));
+        }
+      };
+      img.onload = () => {
+        const maxDim = 1200;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(typeof reader.result === 'string' ? reader.result : '');
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = typeof reader.result === 'string' ? reader.result : '';
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Uploads selected property image files directly to the Supabase Storage bucket `property-images`
+ * using `Date.now() + '-' + sanitizedFileName`, and returns their public URLs via `getPublicUrl`.
+ * Falls back cleanly to compressed local image data URLs only when Supabase is not configured.
+ */
+export async function uploadPropertyImagesToSupabase(
+  files: File[]
+): Promise<{ ok: boolean; urls: string[]; error?: string }> {
+  if (!files || files.length === 0) {
+    return { ok: true, urls: [] };
+  }
+
+  for (const file of files) {
+    if (!file.type.startsWith('image/')) {
+      return { ok: false, urls: [], error: `"${file.name}" is not a supported image file.` };
+    }
+    if (file.size > MAX_IMAGE_SIZE_BYTES) {
+      return {
+        ok: false,
+        urls: [],
+        error: `"${file.name}" exceeds the 10 MB photo size limit.`,
+      };
+    }
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    try {
+      const previewUrls = await Promise.all(files.map(fileToCompressedDataUrl));
+      return { ok: true, urls: previewUrls.filter(Boolean) };
+    } catch {
+      return { ok: false, urls: [], error: 'Unable to process selected photo(s).' };
+    }
+  }
+
+  const uploadedUrls: string[] = [];
+
+  for (const file of files) {
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const filePath = `${Date.now()}-${safeName}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('property-images')
+      .upload(filePath, file, {
+        cacheControl: '3600',
+        upsert: false,
+        contentType: file.type,
+      });
+
+    if (uploadError) {
+      return {
+        ok: false,
+        urls: uploadedUrls,
+        error: `Photo upload failed (${file.name}): ${uploadError.message}`,
+      };
+    }
+
+    const { data: publicUrlData } = supabase.storage
+      .from('property-images')
+      .getPublicUrl(filePath);
+
+    if (!publicUrlData?.publicUrl) {
+      return {
+        ok: false,
+        urls: uploadedUrls,
+        error: `Uploaded "${file.name}", but could not retrieve its public URL.`,
+      };
+    }
+
+    uploadedUrls.push(publicUrlData.publicUrl);
+  }
+
+  return { ok: true, urls: uploadedUrls };
+}
+
 /**
  * RLS-Compatible Public Insert: strictly forces `status: 'pending'` and `verified_by_aaditya: false`.
  */
@@ -266,6 +385,45 @@ export async function submitPendingPropertyToSupabase(
       fallback_image_url: listing.fallbackImageUrl,
       verified_by_aaditya: false,
       status: 'pending', // RLS strictly enforces public inserts must be pending
+      owner_name: listing.ownerName || '',
+      owner_phone: listing.ownerPhone || '',
+      created_at: listing.createdAt,
+    });
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * RLS-Compatible Admin Insert: allows authenticated Principal Broker (jhaa70250@gmail.com)
+ * to publish a verified property directly.
+ */
+export async function submitApprovedPropertyByAdminToSupabase(
+  listing: PropertyListing,
+  session: AdminSession
+): Promise<boolean> {
+  const supabase = getSupabaseClient();
+  if (!supabase || session.mode !== 'supabase' || !session.accessToken) return false;
+
+  try {
+    const { error } = await supabase.from('properties').insert({
+      id: listing.id,
+      listing_type: listing.listingType,
+      title: listing.title,
+      category: listing.category,
+      locality: listing.locality,
+      sub_locality: listing.subLocality || '',
+      price_inr: listing.priceInr,
+      area: listing.area,
+      area_unit: listing.areaUnit,
+      bhk: listing.bhk || '',
+      description: listing.description,
+      amenities: listing.amenities,
+      image_url: listing.imageUrl,
+      fallback_image_url: listing.fallbackImageUrl,
+      verified_by_aaditya: true,
+      status: 'approved',
       owner_name: listing.ownerName || '',
       owner_phone: listing.ownerPhone || '',
       created_at: listing.createdAt,

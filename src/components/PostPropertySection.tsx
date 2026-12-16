@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react';
-import { CheckCircle2, AlertCircle, ShieldCheck, Upload } from 'lucide-react';
+import { CheckCircle2, AlertCircle, ShieldCheck, Upload, Loader2 } from 'lucide-react';
 import {
   AreaUnit,
   ListingType,
@@ -10,7 +10,6 @@ import {
   FEATURED_LOCATIONS,
   LOCAL_CATEGORY_IMAGES,
   PROPERTY_CATEGORIES,
-  VERIFIED_UNSPLASH_PRESETS,
 } from '../data/properties';
 import {
   formatIndianPrice,
@@ -20,8 +19,9 @@ import {
   parsePositiveNumber,
   recordSubmissionCooldown,
   sanitizeText,
-  validateHttpsImageUrl,
 } from '../lib/security';
+import { uploadPropertyImagesToSupabase } from '../lib/supabaseClient';
+import { PropertyPhotoUploader, SelectedPhotoItem } from './PropertyPhotoUploader';
 
 interface PostPropertySectionProps {
   onSubmitPendingProperty: (listing: PropertyListing) => Promise<void>;
@@ -36,7 +36,7 @@ export function PostPropertySection({ onSubmitPendingProperty }: PostPropertySec
   const [areaInput, setAreaInput] = useState('');
   const [areaUnit, setAreaUnit] = useState<AreaUnit>('sq. ft.');
   const [bhk, setBhk] = useState('3 BHK');
-  const [imageUrl, setImageUrl] = useState(VERIFIED_UNSPLASH_PRESETS[3].url);
+  const [selectedPhotos, setSelectedPhotos] = useState<SelectedPhotoItem[]>([]);
   const [description, setDescription] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [ownerPhone, setOwnerPhone] = useState('');
@@ -44,6 +44,7 @@ export function PostPropertySection({ onSubmitPendingProperty }: PostPropertySec
 
   const [errorMsg, setErrorMsg] = useState('');
   const [submittedTitle, setSubmittedTitle] = useState('');
+  const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const parsedPricePreview = parsePositiveNumber(priceInput);
@@ -98,9 +99,8 @@ export function PostPropertySection({ onSubmitPendingProperty }: PostPropertySec
       return;
     }
 
-    const urlCheck = validateHttpsImageUrl(imageUrl);
-    if (!urlCheck.valid) {
-      setErrorMsg(urlCheck.error || 'Image URL must be a valid https:// address.');
+    if (selectedPhotos.length === 0) {
+      setErrorMsg('Please choose at least one property photo from your gallery.');
       return;
     }
 
@@ -115,38 +115,53 @@ export function PostPropertySection({ onSubmitPendingProperty }: PostPropertySec
     }
 
     const fallbackImg = LOCAL_CATEGORY_IMAGES[category];
-    const finalImageUrl = urlCheck.url || fallbackImg;
-
-    const newListing: PropertyListing = {
-      id: `prop-owner-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      listingType,
-      title: cleanTitle,
-      category,
-      locality: cleanLocality,
-      priceInr: validPrice,
-      area: validArea,
-      areaUnit,
-      bhk: cleanBhk || category,
-      possession: 'Subject to Verification',
-      description: cleanDesc,
-      amenities: [
-        'Direct Owner Listing',
-        'Title Verification Scheduled',
-        'Site Visit via Aaditya',
-      ],
-      imageUrl: finalImageUrl,
-      fallbackImageUrl: fallbackImg,
-      verifiedByAaditya: false,
-      status: 'pending', // Strictly pending until approved by Admin
-      ownerName: cleanOwnerName,
-      ownerPhone: normalizedPhone,
-      createdAt: new Date().toISOString(),
-    };
 
     setIsSubmitting(true);
+    setIsUploadingPhotos(true);
     try {
+      const uploadResult = await uploadPropertyImagesToSupabase(
+        selectedPhotos.map((item) => item.file)
+      );
+      setIsUploadingPhotos(false);
+
+      if (!uploadResult.ok || uploadResult.urls.length === 0) {
+        setErrorMsg(
+          uploadResult.error || 'Could not upload property photos. Please try again.'
+        );
+        return;
+      }
+
+      const newListing: PropertyListing = {
+        id: `prop-owner-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        listingType,
+        title: cleanTitle,
+        category,
+        locality: cleanLocality,
+        priceInr: validPrice,
+        area: validArea,
+        areaUnit,
+        bhk: cleanBhk || category,
+        possession: 'Subject to Verification',
+        description: cleanDesc,
+        amenities: [
+          'Direct Owner Listing',
+          'Title Verification Scheduled',
+          'Site Visit via Aaditya',
+        ],
+        imageUrl: uploadResult.urls[0],
+        fallbackImageUrl: fallbackImg,
+        galleryUrls: uploadResult.urls,
+        verifiedByAaditya: false,
+        status: 'pending', // Strictly pending until approved by Admin
+        ownerName: cleanOwnerName,
+        ownerPhone: normalizedPhone,
+        createdAt: new Date().toISOString(),
+      };
+
       await onSubmitPendingProperty(newListing);
       recordSubmissionCooldown('post_property');
+      selectedPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      setSelectedPhotos([]);
       setSubmittedTitle(cleanTitle);
       setTitle('');
       setPriceInput('');
@@ -157,6 +172,7 @@ export function PostPropertySection({ onSubmitPendingProperty }: PostPropertySec
     } catch {
       setErrorMsg('Could not submit your listing. Please try again.');
     } finally {
+      setIsUploadingPhotos(false);
       setIsSubmitting(false);
     }
   };
@@ -448,32 +464,14 @@ export function PostPropertySection({ onSubmitPendingProperty }: PostPropertySec
                   </div>
                 </div>
 
-                {/* Image URL with Safe HTTPS Default & Quick Presets */}
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <label
-                      htmlFor="post-image-url"
-                      className="block text-xs font-semibold text-slate-700"
-                    >
-                      Property Image URL (https://)
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setImageUrl(VERIFIED_UNSPLASH_PRESETS[0].url)}
-                      className="text-[11px] font-semibold text-[#D97706] hover:underline cursor-pointer"
-                    >
-                      Use Safe Default
-                    </button>
-                  </div>
-                  <input
-                    id="post-image-url"
-                    type="url"
-                    value={imageUrl}
-                    onChange={(e) => setImageUrl(e.target.value)}
-                    placeholder="https://images.unsplash.com/..."
-                    className="w-full h-11 px-3.5 text-sm rounded-xl border border-slate-200 bg-white focus:border-[#0F172A] focus:outline-none"
-                  />
-                </div>
+                {/* Direct Gallery Photo Upload (Supabase Storage) */}
+                <PropertyPhotoUploader
+                  photos={selectedPhotos}
+                  onChangePhotos={setSelectedPhotos}
+                  onError={setErrorMsg}
+                  isUploading={isUploadingPhotos}
+                  disabled={isSubmitting}
+                />
 
                 {/* Optional Brief Description */}
                 <div>
@@ -558,10 +556,21 @@ export function PostPropertySection({ onSubmitPendingProperty }: PostPropertySec
                   disabled={isSubmitting}
                   className="w-full h-12 inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
                 >
-                  <Upload className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
-                  <span>
-                    {isSubmitting ? 'Submitting for Verification...' : 'Submit Property for Verification'}
-                  </span>
+                  {isUploadingPhotos ? (
+                    <>
+                      <Loader2 className="w-4 h-4 text-[#F59E0B] animate-spin" aria-hidden="true" />
+                      <span>Uploading photos...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+                      <span>
+                        {isSubmitting
+                          ? 'Submitting for Verification...'
+                          : 'Submit Property for Verification'}
+                      </span>
+                    </>
+                  )}
                 </button>
               </form>
             )}
